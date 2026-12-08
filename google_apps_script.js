@@ -195,11 +195,11 @@ function getConfigFromSheet() {
     for (var i = 1; i < data.length; i++) {
       var key = String(data[i][0]).trim();
       var val = data[i][1];
-      if (key && val) {
+      if (key && val !== '' && val !== null && val !== undefined) {
         try {
           config[key] = JSON.parse(val);
         } catch (e) {
-          config[key] = val;
+          config[key] = String(val);
         }
       }
     }
@@ -214,6 +214,12 @@ function saveConfigToSheet(configObj) {
   if (!configObj) return;
   var sheet = getOrCreateConfigSheet();
   
+  if (typeof configObj.systemTitle === 'string' && configObj.systemTitle.trim()) {
+    writeSettingRow(sheet, 'systemTitle', configObj.systemTitle.trim());
+  }
+  if (typeof configObj.systemSubtitle === 'string') {
+    writeSettingRow(sheet, 'systemSubtitle', configObj.systemSubtitle.trim());
+  }
   if (configObj.carts) {
     writeSettingRow(sheet, 'carts', JSON.stringify(configObj.carts));
   }

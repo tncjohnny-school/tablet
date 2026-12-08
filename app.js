@@ -32,12 +32,16 @@ const DEFAULT_PERIODS_CONFIG = [
   { id: '整天', name: '整天借用', start: '08:00', end: '16:00' }
 ];
 
-// 預設管理員密碼
+// 預設管理員密碼與系統名稱
 const DEFAULT_ADMIN_PASSWORD = 'admin123';
+const DEFAULT_SYSTEM_TITLE = '校園平板借用系統';
+const DEFAULT_SYSTEM_SUBTITLE = '教師線上登記與管理平台';
 
 // 應用程式狀態 (State)
 const state = {
   currentTab: 'borrow',
+  systemTitle: DEFAULT_SYSTEM_TITLE,
+  systemSubtitle: DEFAULT_SYSTEM_SUBTITLE,
   carts: [],
   periods: [],
   selectedCart: 'A',
@@ -166,6 +170,18 @@ function loadConfig() {
   if (inputGas) inputGas.value = state.gasUrl;
   updateGasBadge();
 
+  // 1.5 載入系統名稱與副標題
+  state.systemTitle = safeStorageGet('tablet_system_title', baseConfig.systemTitle || DEFAULT_SYSTEM_TITLE) || DEFAULT_SYSTEM_TITLE;
+  const cachedSubtitle = safeStorageGet('tablet_system_subtitle', null);
+  if (cachedSubtitle !== null) {
+    state.systemSubtitle = cachedSubtitle;
+  } else if (typeof baseConfig.systemSubtitle === 'string') {
+    state.systemSubtitle = baseConfig.systemSubtitle;
+  } else {
+    state.systemSubtitle = DEFAULT_SYSTEM_SUBTITLE;
+  }
+  applySystemTitle();
+
   // 2. 載入車輛設定
   const cachedCartsRaw = safeStorageGet('tablet_system_carts_config', null);
   if (cachedCartsRaw) {
@@ -203,6 +219,92 @@ function loadConfig() {
   if (!state.periods.some(p => p.id === state.selectedPeriod)) {
     state.selectedPeriod = state.periods[0] ? state.periods[0].id : '第一節';
   }
+}
+
+function applySystemTitle() {
+  const title = (state.systemTitle || '').trim() || DEFAULT_SYSTEM_TITLE;
+  const subtitle = (state.systemSubtitle || '').trim();
+  state.systemTitle = title;
+  state.systemSubtitle = subtitle;
+
+  document.title = title;
+
+  const headerTitle = document.getElementById('header-system-title');
+  if (headerTitle) headerTitle.textContent = title;
+
+  const headerSubtitle = document.getElementById('header-system-subtitle');
+  if (headerSubtitle) {
+    headerSubtitle.textContent = subtitle;
+    headerSubtitle.classList.toggle('hidden', !subtitle);
+  }
+
+  const footerInfo = document.getElementById('footer-system-info');
+  if (footerInfo) {
+    footerInfo.textContent = `${title} • 支援平板借用登記與衝堂預警`;
+  }
+
+  const inputTitle = document.getElementById('setting-system-title');
+  if (inputTitle && document.activeElement !== inputTitle) inputTitle.value = title;
+  const inputSubtitle = document.getElementById('setting-system-subtitle');
+  if (inputSubtitle && document.activeElement !== inputSubtitle) inputSubtitle.value = subtitle;
+}
+
+async function saveSystemTitleSettings(e) {
+  if (e) e.preventDefault();
+  const titleInput = document.getElementById('setting-system-title');
+  const subtitleInput = document.getElementById('setting-system-subtitle');
+  const newTitle = (titleInput ? titleInput.value : '').trim();
+  const newSubtitle = (subtitleInput ? subtitleInput.value : '').trim();
+
+  if (!newTitle) {
+    alert('請輸入系統主名稱！');
+    return;
+  }
+
+  state.systemTitle = newTitle;
+  state.systemSubtitle = newSubtitle;
+  safeStorageSet('tablet_system_title', newTitle);
+  safeStorageSet('tablet_system_subtitle', newSubtitle);
+  applySystemTitle();
+
+  const submitBtn = document.getElementById('btn-save-system-title');
+  const origBtnHtml = submitBtn ? submitBtn.innerHTML : '';
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i>儲存中...';
+  }
+
+  let syncResult = { ok: true, skippedCloud: true };
+  try {
+    if (state.gasUrl) {
+      setConfigDirty(true, '正在嘗試將系統名稱寫入 Google 試算表...');
+      syncResult = await syncConfigToGoogleSheets();
+    }
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = origBtnHtml;
+    }
+  }
+
+  alert(formatConfigSyncMessage('系統名稱設定', syncResult));
+}
+
+async function resetDefaultSystemTitle() {
+  if (!confirm('確定要還原為預設的系統名稱「校園平板借用系統」嗎？')) return;
+  const baseConfig = (typeof SCHOOL_CONFIG !== 'undefined') ? SCHOOL_CONFIG : {};
+  state.systemTitle = baseConfig.systemTitle || DEFAULT_SYSTEM_TITLE;
+  state.systemSubtitle = typeof baseConfig.systemSubtitle === 'string' ? baseConfig.systemSubtitle : DEFAULT_SYSTEM_SUBTITLE;
+  safeStorageSet('tablet_system_title', state.systemTitle);
+  safeStorageSet('tablet_system_subtitle', state.systemSubtitle);
+  applySystemTitle();
+
+  let syncResult = { ok: true, skippedCloud: true };
+  if (state.gasUrl) {
+    setConfigDirty(true, '正在嘗試將系統名稱寫入 Google 試算表...');
+    syncResult = await syncConfigToGoogleSheets();
+  }
+  alert(formatConfigSyncMessage('系統名稱還原', syncResult));
 }
 
 function getCartById(cartId) {
@@ -1445,6 +1547,8 @@ function openExportConfigModal() {
   if (!textarea || !modal) return;
 
   const currentConfig = {
+    systemTitle: state.systemTitle || DEFAULT_SYSTEM_TITLE,
+    systemSubtitle: state.systemSubtitle || '',
     gasUrl: state.gasUrl || '',
     adminPassword: getAdminPassword(),
     carts: state.carts,
@@ -1452,7 +1556,7 @@ function openExportConfigModal() {
   };
 
   const code = `/**
- * 校園平板借用系統 - 全域預設設定檔 (School Default Configuration)
+ * ${state.systemTitle || DEFAULT_SYSTEM_TITLE} - 全域預設設定檔 (School Default Configuration)
  * 產生時間：${new Date().toLocaleString()}
  */
 
@@ -1650,7 +1754,8 @@ function exportRecordsToCSV() {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `校園平板借用與歸還清單_${getTodayDateString()}.csv`;
+  const safeTitle = (state.systemTitle || DEFAULT_SYSTEM_TITLE).replace(/[\\/:*?"<>|]/g, '_');
+  a.download = `${safeTitle}_借還清單_${getTodayDateString()}.csv`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -1731,9 +1836,19 @@ async function testGasConnection() {
             safeStorageSet('tablet_system_periods_config', state.periods);
             syncedMsg.push(`作息設定 (${state.periods.length} 節)`);
           }
+          if (typeof json.config.systemTitle === 'string' && json.config.systemTitle.trim()) {
+            state.systemTitle = json.config.systemTitle.trim();
+            safeStorageSet('tablet_system_title', state.systemTitle);
+            if (typeof json.config.systemSubtitle === 'string') {
+              state.systemSubtitle = json.config.systemSubtitle;
+              safeStorageSet('tablet_system_subtitle', state.systemSubtitle);
+            }
+            applySystemTitle();
+            syncedMsg.push(`系統名稱`);
+          }
           setConfigDirty(false);
         }
-      } else if (hasCloudCarts || hasCloudPeriods) {
+      } else if (hasCloudCarts || hasCloudPeriods || (json.config && typeof json.config.systemTitle === 'string')) {
         if (hasCloudCarts) {
           state.carts = json.config.carts;
           safeStorageSet('tablet_system_carts_config', state.carts);
@@ -1743,6 +1858,16 @@ async function testGasConnection() {
           state.periods = json.config.periods;
           safeStorageSet('tablet_system_periods_config', state.periods);
           syncedMsg.push(`作息設定 (${state.periods.length} 節)`);
+        }
+        if (typeof json.config.systemTitle === 'string' && json.config.systemTitle.trim()) {
+          state.systemTitle = json.config.systemTitle.trim();
+          safeStorageSet('tablet_system_title', state.systemTitle);
+          if (typeof json.config.systemSubtitle === 'string') {
+            state.systemSubtitle = json.config.systemSubtitle;
+            safeStorageSet('tablet_system_subtitle', state.systemSubtitle);
+          }
+          applySystemTitle();
+          syncedMsg.push(`系統名稱`);
         }
       } else {
         // 如果雲端尚無系統設定，將本地設定上傳至雲端試算表
@@ -1810,6 +1935,15 @@ function autoFetchCloudData() {
             }
             changed = true;
           }
+          if (typeof json.config.systemTitle === 'string' && json.config.systemTitle.trim()) {
+            state.systemTitle = json.config.systemTitle.trim();
+            safeStorageSet('tablet_system_title', state.systemTitle);
+            if (typeof json.config.systemSubtitle === 'string') {
+              state.systemSubtitle = json.config.systemSubtitle;
+              safeStorageSet('tablet_system_subtitle', state.systemSubtitle);
+            }
+            applySystemTitle();
+          }
         }
 
         if (Array.isArray(json.data)) {
@@ -1842,6 +1976,8 @@ async function syncConfigToGoogleSheets() {
   const payload = JSON.stringify({
     action: 'saveConfig',
     config: {
+      systemTitle: state.systemTitle,
+      systemSubtitle: state.systemSubtitle,
       carts: state.carts,
       periods: state.periods
     }
@@ -1883,10 +2019,12 @@ async function syncConfigToGoogleSheets() {
       const verifyJson = await verifyRes.json();
       const cloudCarts = verifyJson?.config?.carts;
       const cloudPeriods = verifyJson?.config?.periods;
+      const cloudTitle = verifyJson?.config?.systemTitle;
       const cartsMatch = Array.isArray(cloudCarts) && JSON.stringify(cloudCarts) === JSON.stringify(state.carts);
       const periodsMatch = Array.isArray(cloudPeriods) && JSON.stringify(cloudPeriods) === JSON.stringify(state.periods);
+      const titleMatch = cloudTitle === state.systemTitle;
 
-      if (cartsMatch && periodsMatch) {
+      if (cartsMatch && periodsMatch && titleMatch) {
         setConfigDirty(false);
         return { ok: true, verified: true };
       }
@@ -2011,6 +2149,10 @@ function updateAdminView() {
     renderAdminCartsTable();
     renderAdminPeriodsTable();
     updateConfigSyncBanner();
+    const titleInput = document.getElementById('setting-system-title');
+    if (titleInput) titleInput.value = state.systemTitle;
+    const subtitleInput = document.getElementById('setting-system-subtitle');
+    if (subtitleInput) subtitleInput.value = state.systemSubtitle;
     const gasInput = document.getElementById('setting-gas-url');
     if (gasInput) gasInput.value = state.gasUrl;
   } else {
