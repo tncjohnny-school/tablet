@@ -80,7 +80,11 @@ function doPost(e) {
     // 1. 儲存全校車輛與作息設定 (全裝置同步)
     if (action === 'saveConfig') {
       saveConfigToSheet(request.config);
-      return responseJSON({ success: true, message: '全校設定已成功儲存至 Google 試算表' });
+      return responseJSON({
+        success: true,
+        message: '全校設定已成功儲存至 Google 試算表',
+        config: getConfigFromSheet()
+      });
     }
     
     // 2. 新增借用登記
@@ -216,6 +220,7 @@ function saveConfigToSheet(configObj) {
   if (configObj.periods) {
     writeSettingRow(sheet, 'periods', JSON.stringify(configObj.periods));
   }
+  SpreadsheetApp.flush();
 }
 
 function writeSettingRow(sheet, key, jsonStr) {

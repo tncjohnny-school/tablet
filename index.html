@@ -536,6 +536,21 @@
           </div>
         </div>
 
+        <!-- 待同步提醒橫幅 (未寫入雲端時顯示) -->
+        <div id="admin-config-sync-banner" class="hidden bg-amber-50 border border-amber-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="flex items-start gap-2.5 text-xs text-amber-900">
+            <i class="fa-solid fa-triangle-exclamation text-amber-600 text-base mt-0.5"></i>
+            <div>
+              <div class="font-bold">目前有尚未寫入 Google 試算表的設定修改（已先保存於此瀏覽器）</div>
+              <p id="admin-config-sync-reason" class="text-[11px] text-amber-800 mt-0.5">重新整理不會遺失本機修改，但其他老師的電腦尚未看到更新，請確認 Google Apps Script 已更新部署後重試寫入。</p>
+            </div>
+          </div>
+          <button type="button" onclick="forcePushConfigToCloud()" class="shrink-0 px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-lg shadow-sm transition flex items-center gap-1.5">
+            <i class="fa-solid fa-cloud-arrow-up"></i>
+            <span>立即寫入 Google 試算表</span>
+          </button>
+        </div>
+
         <!-- 區塊 1: 平板車輛與數量管理 -->
         <div class="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-4">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
@@ -654,9 +669,13 @@
                 <i class="fa-solid fa-satellite-dish"></i>
                 <span>測試連線並同步</span>
               </button>
+              <button onclick="forcePushConfigToCloud()" class="px-4 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold rounded-lg border border-blue-200 transition flex items-center gap-1.5">
+                <i class="fa-solid fa-upload"></i>
+                <span>將車輛與節次寫入雲端</span>
+              </button>
               <button onclick="toggleGasInstructionModal(true)" class="text-xs text-blue-600 hover:underline flex items-center gap-1">
                 <i class="fa-regular fa-circle-question"></i>
-                <span>如何取得 Google 試算表串接網址？</span>
+                <span>如何取得 / 更新 Google 試算表串接網址？</span>
               </button>
             </div>
           </div>
@@ -816,6 +835,15 @@
           <li>點選【部署】，核准 Google 權限後，複製產生的「網頁應用程式網址」(以 /exec 結尾)。</li>
           <li>把該網址貼入本系統的【後台管理】→【Google 試算表雲端同步設定】中，按下儲存即可！</li>
         </ol>
+        <div class="bg-amber-50 border border-amber-200 rounded-xl p-3 text-amber-900 space-y-1">
+          <div class="font-bold flex items-center gap-1.5">
+            <i class="fa-solid fa-triangle-exclamation text-amber-600"></i>
+            <span>若您曾部署過舊版 Apps Script，更新程式碼後務必執行這一步：</span>
+          </div>
+          <p class="text-[11px] leading-relaxed">
+            貼上新版 <code class="bg-amber-100 px-1 rounded font-mono">google_apps_script.js</code> 並儲存後，必須點選右上角<strong>【部署】→【管理部署作業】→ 右側編輯鉛筆 → 版本選擇「建立新版本」→【部署】</strong>，原本的 <code class="font-mono">/exec</code> 網址才會啟用「系統設定（新增平板車/節次）」寫入功能！
+          </p>
+        </div>
       </div>
 
       <div class="text-right pt-2">
@@ -918,7 +946,7 @@
           <button type="button" onclick="toggleCartModal(false)" class="flex-1 py-2 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition">
             取消
           </button>
-          <button type="submit" class="flex-1 py-2 text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition">
+          <button type="submit" id="btn-save-cart" class="flex-1 py-2 text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition">
             儲存車輛設定
           </button>
         </div>
@@ -964,7 +992,7 @@
           <button type="button" onclick="togglePeriodModal(false)" class="flex-1 py-2 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition">
             取消
           </button>
-          <button type="submit" class="flex-1 py-2 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg transition">
+          <button type="submit" id="btn-save-period" class="flex-1 py-2 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg transition">
             儲存節次設定
           </button>
         </div>

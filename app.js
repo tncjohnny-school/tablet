@@ -66,9 +66,51 @@ function safeStorageSet(key, val) {
   try {
     const serialized = typeof val === 'string' ? val : JSON.stringify(val);
     localStorage.setItem(key, serialized);
+    return true;
   } catch (e) {
     console.warn(`localStorage write error for ${key}:`, e);
+    return false;
   }
+}
+
+function cloneData(val) {
+  return JSON.parse(JSON.stringify(val));
+}
+
+function isConfigDirty() {
+  return safeStorageGet('tablet_system_config_dirty', 'false') === 'true';
+}
+
+function setConfigDirty(dirty, reason = '') {
+  safeStorageSet('tablet_system_config_dirty', dirty ? 'true' : 'false');
+  if (dirty && reason) {
+    safeStorageSet('tablet_system_config_dirty_reason', reason);
+  } else if (!dirty) {
+    safeStorageSet('tablet_system_config_dirty_reason', '');
+  }
+  updateConfigSyncBanner();
+}
+
+function updateConfigSyncBanner() {
+  const banner = document.getElementById('admin-config-sync-banner');
+  const reasonEl = document.getElementById('admin-config-sync-reason');
+  if (!banner) return;
+
+  if (state.gasUrl && isConfigDirty()) {
+    banner.classList.remove('hidden');
+    const savedReason = safeStorageGet('tablet_system_config_dirty_reason', '');
+    if (reasonEl) {
+      reasonEl.textContent = savedReason || '重新整理不會遺失本機修改，但其他老師的電腦尚未看到更新，請確認 Google Apps Script 已更新部署後重試寫入。';
+    }
+  } else {
+    banner.classList.add('hidden');
+  }
+}
+
+function buildGasGetUrl(baseUrl = state.gasUrl) {
+  if (!baseUrl) return '';
+  const sep = baseUrl.includes('?') ? '&' : '?';
+  return `${baseUrl}${sep}_ts=${Date.now()}`;
 }
 
 // ==========================================
@@ -128,12 +170,15 @@ function loadConfig() {
   const cachedCartsRaw = safeStorageGet('tablet_system_carts_config', null);
   if (cachedCartsRaw) {
     try {
-      state.carts = JSON.parse(cachedCartsRaw);
+      const parsed = JSON.parse(cachedCartsRaw);
+      state.carts = Array.isArray(parsed) && parsed.length > 0
+        ? parsed
+        : cloneData(baseConfig.carts || DEFAULT_CARTS_CONFIG);
     } catch (e) {
-      state.carts = baseConfig.carts || [...DEFAULT_CARTS_CONFIG];
+      state.carts = cloneData(baseConfig.carts || DEFAULT_CARTS_CONFIG);
     }
   } else {
-    state.carts = baseConfig.carts || [...DEFAULT_CARTS_CONFIG];
+    state.carts = cloneData(baseConfig.carts || DEFAULT_CARTS_CONFIG);
   }
 
   if (!state.carts.some(c => c.id === state.selectedCart)) {
@@ -144,12 +189,15 @@ function loadConfig() {
   const cachedPeriodsRaw = safeStorageGet('tablet_system_periods_config', null);
   if (cachedPeriodsRaw) {
     try {
-      state.periods = JSON.parse(cachedPeriodsRaw);
+      const parsed = JSON.parse(cachedPeriodsRaw);
+      state.periods = Array.isArray(parsed) && parsed.length > 0
+        ? parsed
+        : cloneData(baseConfig.periods || DEFAULT_PERIODS_CONFIG);
     } catch (e) {
-      state.periods = baseConfig.periods || [...DEFAULT_PERIODS_CONFIG];
+      state.periods = cloneData(baseConfig.periods || DEFAULT_PERIODS_CONFIG);
     }
   } else {
-    state.periods = baseConfig.periods || [...DEFAULT_PERIODS_CONFIG];
+    state.periods = cloneData(baseConfig.periods || DEFAULT_PERIODS_CONFIG);
   }
 
   if (!state.periods.some(p => p.id === state.selectedPeriod)) {
@@ -980,14 +1028,35 @@ function confirmDelete(id) {
 // ==========================================
 // 後台平板車輛與各節課管理 (Admin Settings)
 // ==========================================
-function saveCartsConfig() {
-  safeStorageSet('tablet_system_carts_config', state.carts);
-  syncConfigToGoogleSheets();
+async function saveCartsConfig() {
+  const localOk = safeStorageSet('tablet_system_carts_config', state.carts);
+  if (state.gasUrl) {
+    setConfigDirty(true, '正在嘗試寫入 Google 試算表...');
+    return await syncConfigToGoogleSheets();
+  }
+  return { ok: localOk, skippedCloud: true };
 }
 
-function savePeriodsConfig() {
-  safeStorageSet('tablet_system_periods_config', state.periods);
-  syncConfigToGoogleSheets();
+async function savePeriodsConfig() {
+  const localOk = safeStorageSet('tablet_system_periods_config', state.periods);
+  if (state.gasUrl) {
+    setConfigDirty(true, '正在嘗試寫入 Google 試算表...');
+    return await syncConfigToGoogleSheets();
+  }
+  return { ok: localOk, skippedCloud: true };
+}
+
+function formatConfigSyncMessage(itemLabel, result) {
+  if (!state.gasUrl || result?.skippedCloud) {
+    return `${itemLabel}已儲存於本機瀏覽器！\n（若要讓全校老師都看到，請連接 Google 試算表或點「產生 config.js」更新至 GitHub）`;
+  }
+  if (result && result.ok) {
+    return `${itemLabel}已成功儲存，並已寫入 Google 試算表完成雲端同步！`;
+  }
+  if (result && result.reason === 'old_gas_version') {
+    return `⚠️ ${itemLabel}已暫存於此瀏覽器（重整不會消失），但寫入 Google 試算表失敗！\n\n原因：您目前的 Google Apps Script 網址仍是舊版部署，尚不支援儲存系統設定。\n解決方法：\n1. 開啟 Google 試算表 → 擴充功能 → Apps Script\n2. 貼上最新 google_apps_script.js 並存檔\n3. 點右上角【部署】→【管理部署作業】→ 編輯鉛筆 → 版本選「建立新版本」→【部署】\n4. 完成後回到後台按「立即寫入 Google 試算表」即可！`;
+  }
+  return `⚠️ ${itemLabel}已暫存於此瀏覽器（重整不會消失），但寫入 Google 試算表失敗（${result?.error || '網路或權限異常'}）。\n請確認網路連線或點擊後台上方的「立即寫入 Google 試算表」重試。`;
 }
 
 function renderAdminCartsTable() {
@@ -1045,7 +1114,16 @@ function openEditCartModal(cartId = null) {
   } else {
     title.innerHTML = '<i class="fa-solid fa-van-shuttle text-blue-600"></i><span>新增平板車</span>';
     origIdInput.value = '';
-    const nextChar = String.fromCharCode(65 + state.carts.length);
+    const existingIds = new Set(state.carts.map(c => c.id.toUpperCase()));
+    let nextChar = '';
+    for (let code = 65; code <= 90; code++) {
+      const candidate = String.fromCharCode(code);
+      if (!existingIds.has(candidate)) {
+        nextChar = candidate;
+        break;
+      }
+    }
+    if (!nextChar) nextChar = `C${state.carts.length + 1}`;
     idInput.value = nextChar;
     idInput.disabled = false;
     nameInput.value = `${nextChar} 車`;
@@ -1091,7 +1169,7 @@ function setPresetTablets28() {
   document.getElementById('cart-tablets-count-preview').textContent = DEFAULT_TABLETS_28.length;
 }
 
-function handleCartFormSubmit(e) {
+async function handleCartFormSubmit(e) {
   e.preventDefault();
   const origId = document.getElementById('cart-edit-original-id').value.trim();
   const id = document.getElementById('cart-edit-id').value.trim().toUpperCase();
@@ -1122,17 +1200,33 @@ function handleCartFormSubmit(e) {
     state.carts.push({ id, name, tablets });
   }
 
-  saveCartsConfig();
+  const submitBtn = document.getElementById('btn-save-cart');
+  const origBtnHtml = submitBtn ? submitBtn.innerHTML : '';
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i>儲存同步中...';
+  }
+
+  let syncResult;
+  try {
+    syncResult = await saveCartsConfig();
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = origBtnHtml;
+    }
+  }
+
   toggleCartModal(false);
   initCartSelector();
   updateConflictAndGrid();
   renderActiveReturns();
   renderScheduleMatrix();
   renderAdminCartsTable();
-  alert('平板車輛設定已成功儲存！');
+  alert(formatConfigSyncMessage('平板車輛設定', syncResult));
 }
 
-function deleteCart(cartId) {
+async function deleteCart(cartId) {
   if (state.carts.length <= 1) {
     alert('系統至少必須保留一台平板車！');
     return;
@@ -1145,8 +1239,6 @@ function deleteCart(cartId) {
 
   if (confirm(confirmMsg)) {
     state.carts = state.carts.filter(c => c.id !== cartId);
-    saveCartsConfig();
-
     if (state.selectedCart === cartId) {
       state.selectedCart = state.carts[0].id;
     }
@@ -1156,14 +1248,18 @@ function deleteCart(cartId) {
     renderActiveReturns();
     renderScheduleMatrix();
     renderAdminCartsTable();
+
+    const syncResult = await saveCartsConfig();
+    if (state.gasUrl && !syncResult.ok) {
+      alert(formatConfigSyncMessage('刪除平板車', syncResult));
+    }
   }
 }
 
-function resetDefaultCarts() {
+async function resetDefaultCarts() {
   if (confirm('確定要還原為預設的 A、B、C、D、E、F、G 共 7 台平板車設定嗎？')) {
     const baseConfig = (typeof SCHOOL_CONFIG !== 'undefined') ? SCHOOL_CONFIG : {};
-    state.carts = JSON.parse(JSON.stringify(baseConfig.carts || DEFAULT_CARTS_CONFIG));
-    saveCartsConfig();
+    state.carts = cloneData(baseConfig.carts || DEFAULT_CARTS_CONFIG);
     if (!state.carts.some(c => c.id === state.selectedCart)) {
       state.selectedCart = state.carts[0].id;
     }
@@ -1172,7 +1268,8 @@ function resetDefaultCarts() {
     renderActiveReturns();
     renderScheduleMatrix();
     renderAdminCartsTable();
-    alert('已還原預設平板車設定！');
+    const syncResult = await saveCartsConfig();
+    alert(formatConfigSyncMessage('預設平板車設定還原', syncResult));
   }
 }
 
@@ -1246,7 +1343,7 @@ function togglePeriodModal(show) {
   }
 }
 
-function handlePeriodFormSubmit(e) {
+async function handlePeriodFormSubmit(e) {
   e.preventDefault();
   const origId = document.getElementById('period-edit-original-id').value.trim();
   const name = document.getElementById('period-edit-name').value.trim();
@@ -1277,15 +1374,31 @@ function handlePeriodFormSubmit(e) {
     state.periods.push({ id: name, name, start, end });
   }
 
-  savePeriodsConfig();
+  const submitBtn = document.getElementById('btn-save-period');
+  const origBtnHtml = submitBtn ? submitBtn.innerHTML : '';
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i>儲存同步中...';
+  }
+
+  let syncResult;
+  try {
+    syncResult = await savePeriodsConfig();
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = origBtnHtml;
+    }
+  }
+
   togglePeriodModal(false);
   initPeriodSelector();
   renderScheduleMatrix();
   renderAdminPeriodsTable();
-  alert('節次作息時間已成功更新！');
+  alert(formatConfigSyncMessage('節次作息時間', syncResult));
 }
 
-function deletePeriod(periodId) {
+async function deletePeriod(periodId) {
   if (state.periods.length <= 1) {
     alert('系統至少必須保留一個節次！');
     return;
@@ -1293,8 +1406,6 @@ function deletePeriod(periodId) {
 
   if (confirm(`確定要刪除【${periodId}】節次嗎？`)) {
     state.periods = state.periods.filter(p => p.id !== periodId);
-    savePeriodsConfig();
-
     if (state.selectedPeriod === periodId) {
       state.selectedPeriod = state.periods[0].id;
     }
@@ -1302,21 +1413,26 @@ function deletePeriod(periodId) {
     initPeriodSelector();
     renderScheduleMatrix();
     renderAdminPeriodsTable();
+
+    const syncResult = await savePeriodsConfig();
+    if (state.gasUrl && !syncResult.ok) {
+      alert(formatConfigSyncMessage('刪除節次', syncResult));
+    }
   }
 }
 
-function resetDefaultPeriods() {
+async function resetDefaultPeriods() {
   if (confirm('確定要還原為預設的作息時間表嗎？')) {
     const baseConfig = (typeof SCHOOL_CONFIG !== 'undefined') ? SCHOOL_CONFIG : {};
-    state.periods = JSON.parse(JSON.stringify(baseConfig.periods || DEFAULT_PERIODS_CONFIG));
-    savePeriodsConfig();
+    state.periods = cloneData(baseConfig.periods || DEFAULT_PERIODS_CONFIG);
     if (!state.periods.some(p => p.id === state.selectedPeriod)) {
       state.selectedPeriod = state.periods[0].id;
     }
     initPeriodSelector();
     renderScheduleMatrix();
     renderAdminPeriodsTable();
-    alert('已還原預設作息時間表！');
+    const syncResult = await savePeriodsConfig();
+    alert(formatConfigSyncMessage('預設作息時間還原', syncResult));
   }
 }
 
@@ -1543,7 +1659,7 @@ function exportRecordsToCSV() {
 // ==========================================
 // Google 試算表串接 (Google Apps Script API)
 // ==========================================
-function saveGasSettings(silent = false) {
+async function saveGasSettings(silent = false) {
   const url = document.getElementById('setting-gas-url').value.trim();
   state.gasUrl = url;
   safeStorageSet('tablet_system_gas_url', url);
@@ -1551,11 +1667,13 @@ function saveGasSettings(silent = false) {
 
   if (url) {
     // 立即將現有的車輛與節次設定同步到雲端
-    syncConfigToGoogleSheets();
-  }
-
-  if (!silent) {
-    alert('已成功儲存 Google 試算表設定！已同步車輛與節次至雲端。');
+    const syncResult = await syncConfigToGoogleSheets();
+    if (!silent) {
+      alert(formatConfigSyncMessage('Google 試算表設定與車輛/節次', syncResult));
+    }
+  } else if (!silent) {
+    setConfigDirty(false);
+    alert('已清除雲端試算表連線設定（目前僅使用本機儲存）。');
   }
 }
 
@@ -1579,26 +1697,58 @@ async function testGasConnection() {
     return;
   }
 
-  // 自動先儲存 URL，避免刷新丟失
-  saveGasSettings(true);
+  // 自動先儲存 URL（但不立即覆蓋雲端，先讀取狀態）
+  state.gasUrl = url;
+  safeStorageSet('tablet_system_gas_url', url);
+  updateGasBadge();
 
   try {
-    const res = await fetch(url);
+    const res = await fetch(buildGasGetUrl(url), { cache: 'no-store' });
     const json = await res.json();
     if (json.success) {
       let syncedMsg = [];
+      const hasCloudCarts = json.config && Array.isArray(json.config.carts) && json.config.carts.length > 0;
+      const hasCloudPeriods = json.config && Array.isArray(json.config.periods) && json.config.periods.length > 0;
 
-      // 若雲端有保存車輛或作息設定，自動同步至本地
-      if (json.config) {
-        if (Array.isArray(json.config.carts) && json.config.carts.length > 0) {
+      if (isConfigDirty()) {
+        // 本機有尚未同步到雲端的修改（例如剛新增的平板車），避免被舊雲端資料蓋掉
+        const pushLocal = !hasCloudCarts || confirm('偵測到此瀏覽器有尚未寫入 Google 試算表的車輛或節次修改！\n\n按「確定」：將本機最新設定寫入 Google 試算表\n按「取消」：放棄本機未同步修改，改用試算表上的設定');
+        if (pushLocal) {
+          const pushRes = await syncConfigToGoogleSheets();
+          if (pushRes.ok) {
+            syncedMsg.push(`已上傳本機設定至雲端 (${state.carts.length} 台車)`);
+          } else {
+            alert(formatConfigSyncMessage('雲端連線成功，但寫入本機設定', pushRes));
+          }
+        } else {
+          if (hasCloudCarts) {
+            state.carts = json.config.carts;
+            safeStorageSet('tablet_system_carts_config', state.carts);
+            syncedMsg.push(`車輛設定 (${state.carts.length} 台)`);
+          }
+          if (hasCloudPeriods) {
+            state.periods = json.config.periods;
+            safeStorageSet('tablet_system_periods_config', state.periods);
+            syncedMsg.push(`作息設定 (${state.periods.length} 節)`);
+          }
+          setConfigDirty(false);
+        }
+      } else if (hasCloudCarts || hasCloudPeriods) {
+        if (hasCloudCarts) {
           state.carts = json.config.carts;
           safeStorageSet('tablet_system_carts_config', state.carts);
           syncedMsg.push(`車輛設定 (${state.carts.length} 台)`);
         }
-        if (Array.isArray(json.config.periods) && json.config.periods.length > 0) {
+        if (hasCloudPeriods) {
           state.periods = json.config.periods;
           safeStorageSet('tablet_system_periods_config', state.periods);
           syncedMsg.push(`作息設定 (${state.periods.length} 節)`);
+        }
+      } else {
+        // 如果雲端尚無系統設定，將本地設定上傳至雲端試算表
+        const pushRes = await syncConfigToGoogleSheets();
+        if (pushRes.ok) {
+          syncedMsg.push(`已上傳本機設定 (${state.carts.length} 台車)`);
         }
       }
 
@@ -1607,9 +1757,6 @@ async function testGasConnection() {
         state.reservations = json.data;
         saveReservations();
         syncedMsg.push(`借用紀錄 (${state.reservations.length} 筆)`);
-      } else {
-        // 如果雲端尚無車輛設定，則將本地目前的車輛與節次自動上傳至雲端試算表
-        syncConfigToGoogleSheets();
       }
 
       initCartSelector();
@@ -1621,8 +1768,9 @@ async function testGasConnection() {
       renderAdminCartsTable();
       renderAdminPeriodsTable();
       updateHeaderBadges();
+      updateConfigSyncBanner();
 
-      const detail = syncedMsg.length > 0 ? `已成功雙向同步：${syncedMsg.join('、')}！` : 'Google 試算表連線就緒，已自動上傳本機設定至雲端！';
+      const detail = syncedMsg.length > 0 ? `已完成同步：${syncedMsg.join('、')}！` : 'Google 試算表連線就緒！';
       alert(`🎉 連線成功！\n${detail}`);
     } else {
       alert(`連線回應錯誤：${json.error || '未知錯誤'}`);
@@ -1635,23 +1783,35 @@ async function testGasConnection() {
 // 背景自動同步雲端資料（頁面打開時無感同步）
 function autoFetchCloudData() {
   if (!state.gasUrl) return;
-  fetch(state.gasUrl)
+  fetch(buildGasGetUrl(), { cache: 'no-store' })
     .then(res => res.json())
-    .then(json => {
+    .then(async json => {
       if (json && json.success) {
         let changed = false;
-        if (json.config) {
+        const pendingLocalConfig = isConfigDirty();
+
+        if (pendingLocalConfig) {
+          // 若本機有未同步到雲端的修改（例如上次寫入失敗或剛離線修改），絕不讓舊雲端設定蓋掉本機，並自動重試寫入雲端
+          await syncConfigToGoogleSheets();
+        } else if (json.config) {
           if (Array.isArray(json.config.carts) && json.config.carts.length > 0) {
             state.carts = json.config.carts;
             safeStorageSet('tablet_system_carts_config', state.carts);
+            if (!state.carts.some(c => c.id === state.selectedCart)) {
+              state.selectedCart = state.carts[0].id;
+            }
             changed = true;
           }
           if (Array.isArray(json.config.periods) && json.config.periods.length > 0) {
             state.periods = json.config.periods;
             safeStorageSet('tablet_system_periods_config', state.periods);
+            if (!state.periods.some(p => p.id === state.selectedPeriod)) {
+              state.selectedPeriod = state.periods[0].id;
+            }
             changed = true;
           }
         }
+
         if (Array.isArray(json.data)) {
           state.reservations = json.data;
           saveReservations();
@@ -1669,26 +1829,88 @@ function autoFetchCloudData() {
           renderAdminPeriodsTable();
           updateHeaderBadges();
         }
+        updateConfigSyncBanner();
       }
     })
     .catch(e => console.warn('Cloud auto sync warning:', e));
 }
 
-// 將車輛與作息設定同步至 Google 試算表 (系統設定 sheet)
-function syncConfigToGoogleSheets() {
-  if (!state.gasUrl) return;
-  fetch(state.gasUrl, {
-    method: 'POST',
-    mode: 'no-cors',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      action: 'saveConfig',
-      config: {
-        carts: state.carts,
-        periods: state.periods
+// 將車輛與作息設定同步至 Google 試算表 (系統設定 sheet)，並驗證是否寫入成功
+async function syncConfigToGoogleSheets() {
+  if (!state.gasUrl) return { ok: true, skippedCloud: true };
+
+  const payload = JSON.stringify({
+    action: 'saveConfig',
+    config: {
+      carts: state.carts,
+      periods: state.periods
+    }
+  });
+
+  // 使用 text/plain;charset=utf-8 避開 CORS preflight OPTIONS 檢查，即可直接讀取 GAS 回傳結果
+  try {
+    const res = await fetch(state.gasUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: payload,
+      cache: 'no-store'
+    });
+    const json = await res.json();
+    if (json && json.success) {
+      setConfigDirty(false);
+      return { ok: true, data: json };
+    }
+    const errText = (json && json.error) ? String(json.error) : '未知錯誤';
+    const isOldGas = errText.toLowerCase().includes('unknown action');
+    const reasonMsg = isOldGas
+      ? 'Google Apps Script 仍為舊版部署（不支援 saveConfig），請更新 google_apps_script.js 並「管理部署作業 -> 建立新版本」。'
+      : `寫入失敗：${errText}`;
+    setConfigDirty(true, reasonMsg);
+    return { ok: false, reason: isOldGas ? 'old_gas_version' : 'gas_error', error: errText };
+  } catch (err) {
+    console.warn('CORS POST fallback to no-cors + GET verify:', err);
+    // 備援：若瀏覽器環境無法直接讀取 POST 回應，改用 no-cors 送出並以 GET 驗證試算表是否真的有寫入
+    try {
+      await fetch(state.gasUrl, {
+        method: 'POST',
+        mode: 'no-cors',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: payload
+      });
+      await new Promise(resolve => setTimeout(resolve, 1200));
+
+      const verifyRes = await fetch(buildGasGetUrl(), { cache: 'no-store' });
+      const verifyJson = await verifyRes.json();
+      const cloudCarts = verifyJson?.config?.carts;
+      const cloudPeriods = verifyJson?.config?.periods;
+      const cartsMatch = Array.isArray(cloudCarts) && JSON.stringify(cloudCarts) === JSON.stringify(state.carts);
+      const periodsMatch = Array.isArray(cloudPeriods) && JSON.stringify(cloudPeriods) === JSON.stringify(state.periods);
+
+      if (cartsMatch && periodsMatch) {
+        setConfigDirty(false);
+        return { ok: true, verified: true };
       }
-    })
-  }).catch(e => console.warn('GAS config sync warning:', e));
+
+      const reasonMsg = (!verifyJson?.config || !Array.isArray(cloudCarts))
+        ? 'Google Apps Script 尚未收到系統設定，請確認已貼上最新 google_apps_script.js 並「建立新版本」重新部署。'
+        : '試算表設定尚未更新為最新內容，請確認 Apps Script 部署權限與版本是否最新。';
+      setConfigDirty(true, reasonMsg);
+      return { ok: false, reason: 'old_gas_version', error: reasonMsg };
+    } catch (fallbackErr) {
+      const msg = fallbackErr.message || err.message || '連線異常';
+      setConfigDirty(true, `寫入 Google 試算表時發生網路錯誤：${msg}`);
+      return { ok: false, reason: 'network_error', error: msg };
+    }
+  }
+}
+
+async function forcePushConfigToCloud() {
+  if (!state.gasUrl) {
+    alert('尚未設定 Google Apps Script 網址！請先於下方貼上網址後再試。');
+    return;
+  }
+  const result = await syncConfigToGoogleSheets();
+  alert(formatConfigSyncMessage('將目前車輛與節次寫入雲端', result));
 }
 
 function syncToGoogleSheets(reservation) {
@@ -1788,6 +2010,7 @@ function updateAdminView() {
     if (panelEl) panelEl.classList.remove('hidden');
     renderAdminCartsTable();
     renderAdminPeriodsTable();
+    updateConfigSyncBanner();
     const gasInput = document.getElementById('setting-gas-url');
     if (gasInput) gasInput.value = state.gasUrl;
   } else {
